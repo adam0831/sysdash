@@ -1,0 +1,392 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>sysdash — system monitor</title>
+<style>
+:root {
+  --bg: #0f1420; --card: #161d2b; --line: #232c3f;
+  --fg: #dce3ee; --muted: #8593ab;
+  --teal: #35d0ba; --blue: #4d9fff; --purple: #a78bfa;
+  --amber: #fbbf24; --red: #f87171; --green: #34d399;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--fg);
+  font: 14px/1.45 "Segoe UI", system-ui, sans-serif; }
+.mono { font-family: ui-monospace, "Cascadia Mono", Menlo, monospace; }
+header { display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap;
+  padding: 16px 20px 6px; }
+header h1 { margin: 0; font-size: 20px; letter-spacing: .5px; }
+header h1 b { color: var(--teal); }
+#meta { color: var(--muted); font-size: 13px; }
+#status { margin-left: auto; font-size: 12px; color: var(--muted); }
+#status .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%;
+  background: var(--green); margin-right: 6px; vertical-align: 1px; }
+#status .dot.bad { background: var(--red); } #status .dot.warn { background: var(--amber); }
+main { display: grid; gap: 14px; padding: 12px 20px 24px;
+  grid-template-columns: repeat(12, 1fr); }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 10px;
+  padding: 12px 14px; min-width: 0; }
+.card h2 { margin: 0 0 8px; font-size: 12px; font-weight: 600; color: var(--muted);
+  text-transform: uppercase; letter-spacing: 1px; display: flex; gap: 8px; align-items: center; }
+.c12 { grid-column: span 12; } .c8 { grid-column: span 8; } .c6 { grid-column: span 6; }
+.c4 { grid-column: span 4; }
+@media (max-width: 1100px) { .c8,.c6,.c4 { grid-column: span 12; } }
+.big { font-size: 30px; font-weight: 650; }
+.sub { color: var(--muted); font-size: 12px; }
+.row { display: flex; gap: 18px; align-items: flex-end; flex-wrap: wrap; }
+.tile { min-width: 96px; }
+canvas { width: 100%; height: 110px; display: block; }
+.legend { font-size: 11px; color: var(--muted); }
+.legend i { display: inline-block; width: 9px; height: 9px; border-radius: 2px;
+  margin: 0 4px -1px 8px; }
+/* CPU per-core bars */
+#corebars { display: grid; grid-template-columns: repeat(10, 1fr); gap: 4px; margin-top: 10px; }
+#corebars > div { height: 22px; background: #10151f; border-radius: 4px; position: relative;
+  overflow: hidden; border: 1px solid var(--line); }
+#corebars > div > span { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 3px; }
+#corebars > div > em { position: absolute; inset: 0; display: flex; align-items: center;
+  justify-content: center; font: 9px ui-monospace, monospace; font-style: normal; color: #cfd8e6; }
+/* usage bars (mem/disk) */
+.bar { height: 16px; background: #10151f; border: 1px solid var(--line); border-radius: 5px;
+  position: relative; overflow: hidden; }
+.bar > span { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 4px;
+  transition: width .5s; }
+table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+th { text-align: left; color: var(--muted); font-weight: 600; padding: 3px 8px 3px 0;
+  border-bottom: 1px solid var(--line); cursor: default; }
+td { padding: 3px 8px 3px 0; border-bottom: 1px solid #1b2333; white-space: nowrap;
+  overflow: hidden; text-overflow: ellipsis; max-width: 320px; }
+tr:hover td { background: #1a2233; }
+.num { text-align: right; font-family: ui-monospace, monospace; }
+th.num { text-align: right; }
+.btn { background: #1d2638; color: var(--fg); border: 1px solid var(--line);
+  border-radius: 6px; padding: 2px 10px; font-size: 11px; cursor: pointer; }
+.btn.on { border-color: var(--teal); color: var(--teal); }
+.diskrow { display: grid; grid-template-columns: 110px 1fr 150px; gap: 10px;
+  align-items: center; margin-bottom: 7px; font-size: 12.5px; }
+.ifrow { display: grid; grid-template-columns: 90px 1fr 1fr; gap: 10px;
+  font-size: 12.5px; color: var(--fg); }
+.srv-fail { color: var(--red); font-weight: 600; }
+details { margin-top: 8px; } summary { cursor: pointer; color: var(--muted); font-size: 12px; }
+.servlist { font-size: 11.5px; color: var(--muted); margin-top: 6px; line-height: 1.7; }
+.kv { display: flex; justify-content: space-between; gap: 10px; padding: 2.5px 0;
+  font-size: 12.5px; }
+.kv b { font-weight: 600; font-family: ui-monospace, monospace; }
+.pill { border-radius: 999px; padding: 1px 9px; font-size: 11.5px;
+  font-family: ui-monospace, monospace; }
+.errbar { position: fixed; top: 0; left: 0; right: 0; background: var(--red); color: #200;
+  text-align: center; font-size: 13px; padding: 5px; display: none; z-index: 9; }
+</style>
+</head>
+<body>
+<div class="errbar" id="errbar"></div>
+<header>
+  <h1><b>sys</b>dash</h1>
+  <span id="meta" class="mono">–</span>
+  <span id="status"><span class="dot"></span><span id="status-txt">connecting…</span></span>
+</header>
+<main>
+
+  <section class="card c8">
+    <h2>CPU <span class="sub mono" id="cpu-sub"></span></h2>
+    <div class="row">
+      <div class="tile"><div class="big mono" id="cpu-total">–</div><div class="sub">total %</div></div>
+      <div class="tile"><div class="big mono" id="cpu-load">–</div><div class="sub">load 1 / 5 / 15m</div></div>
+      <div class="tile"><div class="big mono" id="cpu-ctx">–</div><div class="sub">ctx/s</div></div>
+      <div style="flex:1;min-width:220px">
+        <canvas id="g-cpu" height="110"></canvas>
+        <div class="legend" style="text-align:right">CPU % (0–100) · load 1m</div>
+      </div>
+    </div>
+    <div id="corebars"></div>
+  </section>
+
+  <section class="card c4">
+    <h2>Memory <span class="sub mono" id="mem-sub"></span></h2>
+    <div class="bar"><span id="mem-bar" style="width:0%"></span></div>
+    <div class="kv"><span>used / total</span><b id="mem-val">–</b></div>
+    <div class="kv"><span>available</span><b id="mem-avail">–</b></div>
+    <div class="kv"><span>swap</span><b id="swap-val">–</b></div>
+    <canvas id="g-mem" height="90"></canvas>
+    <div class="legend" style="text-align:right">used · swap</div>
+  </section>
+
+  <section class="card c4">
+    <h2>GPU</h2>
+    <div id="gpu-body">
+      <div class="row">
+        <div class="tile"><div class="big mono" id="gpu-util">–</div><div class="sub">util %</div></div>
+        <div class="tile"><div class="big mono" id="gpu-temp">–</div><div class="sub">temp</div></div>
+        <div class="tile"><div class="big mono" id="gpu-power">–</div><div class="sub">power</div></div>
+      </div>
+      <div class="kv"><span>VRAM</span><b id="gpu-mem">–</b></div>
+      <canvas id="g-gpu" height="80"></canvas>
+    </div>
+    <div class="sub" id="gpu-none" style="display:none">no GPU data</div>
+  </section>
+
+  <section class="card c4">
+    <h2>Temperatures &amp; PSI</h2>
+    <div id="thermal-list"></div>
+    <div style="margin-top:8px" class="sub">Pressure stall info (avg10)</div>
+    <div class="row" id="psi-list" style="margin-top:4px"></div>
+  </section>
+
+  <section class="card c8">
+    <h2>Disks <span class="sub mono" id="disk-io"></span></h2>
+    <div id="disk-list"></div>
+    <canvas id="g-disk" height="84"></canvas>
+    <div class="legend"><i style="background:var(--blue)"></i>read <i style="background:var(--amber)"></i>write · B/s</div>
+  </section>
+
+  <section class="card c4">
+    <h2>Network <span class="sub mono" id="conn-sub"></span></h2>
+    <div id="iface-list"></div>
+    <canvas id="g-net" height="80"></canvas>
+    <div class="legend"><i style="background:var(--teal)"></i>RX <i style="background:var(--purple)"></i>TX · excl. loopback</div>
+  </section>
+
+  <section class="card c8">
+    <h2>Top processes
+      <button class="btn on" id="sort-cpu" onclick="sortProcs('cpu')">CPU</button>
+      <button class="btn" id="sort-mem" onclick="sortProcs('mem')">Memory</button>
+      <span class="sub" style="margin-left:auto" id="proc-note"></span>
+    </h2>
+    <table><thead><tr>
+      <th>PID</th><th>User</th><th style="width:100%">Command</th>
+      <th class="num">CPU %</th><th class="num">MEM %</th><th class="num">RSS</th><th class="num">Up</th>
+    </tr></thead><tbody id="proc-body"></tbody></table>
+  </section>
+
+  <section class="card c4">
+    <h2>Services</h2>
+    <div id="svc-failed"></div>
+    <details id="svc-run"><summary></summary><div class="servlist" id="svc-run-list"></div></details>
+  </section>
+
+</main>
+<script>
+"use strict";
+const $ = s => document.querySelector(s);
+const INTERVAL = 2;
+const H = [];                       // history rows [[t,cpu,load1,...],...] (rebuilt per poll)
+let PROCS = [], TOKEN = localStorage.getItem("sysdash_token") || "";
+
+function fmtB(b, d) {                // bytes → human
+  if (b == null || !isFinite(b)) return "–";
+  const u = ["B","KiB","MiB","GiB","TiB","PiB"]; let i = 0;
+  b = Math.max(0, b);
+  while (b >= 1024 && i < u.length - 1) { b /= 1024; i++; }
+  return b.toFixed(d != null ? d : (b >= 100 ? 0 : b >= 10 ? 1 : 2)) + " " + u[i];
+}
+const fmtR = b => fmtB(b) + "/s";
+const pct = v => (v == null ? "–" : v.toFixed(1) + "%");
+function fmtAge(s) {
+  if (s == null) return "–";
+  const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60);
+  return d ? d + "d " + h + "h" : h ? h + "h " + m + "m" : m + "m " + Math.floor(s % 60) + "s";
+}
+function heat(p) {                   // 0–100 → teal→amber→red
+  const t = Math.min(1, Math.max(0, p / 100));
+  return `hsl(${160 - 135 * t} ${55 + 25 * t}% ${42 + 12 * t}%)`;
+}
+function esc(s) { return String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;"); }
+
+// ---------- canvas line charts ----------
+function setup(cv) {
+  const dpr = window.devicePixelRatio || 1;
+  const w = cv.clientWidth, h = cv.clientHeight || 90;
+  cv.width = w * dpr; cv.height = h * dpr;
+  const ctx = cv.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  return [ctx, w, h];
+}
+// cols: [{col: idx, color: css, fill: bool}], opts: {max: 100|"auto", fmt}
+function chart(id, cols, opts) {
+  const cv = document.getElementById(id);
+  if (!cv || !cv.clientWidth) return;
+  opts = opts || {};
+  const [ctx, W, H_] = setup(cv);
+  ctx.clearRect(0, 0, W, H_);
+  const rows = H, n = rows.length;
+  if (!n) return;
+  const padL = 6, padR = 52, padT = 6, padB = 5;
+  let mx = 0;
+  for (const r of rows) for (const c of cols) {
+    const v = r[c.col]; if (v != null && isFinite(v) && v > mx) mx = v;
+  }
+  if (opts.max === 100) mx = 100; else mx = (mx || 1) * 1.12;
+  const t0 = rows[0][0], t1 = rows[n - 1][0];
+  const X = t => padL + (W - padL - padR) * (t - t0) / Math.max(t1 - t0, 1e-6);
+  const Y = v => H_ - padB - (H_ - padT - padB) * Math.min(v / mx, 1);
+  ctx.strokeStyle = "#232c3f"; ctx.lineWidth = 1; ctx.font = "10px ui-monospace, monospace";
+  ctx.fillStyle = "#5b6678"; ctx.textAlign = "left";
+  for (let i = 0; i <= 3; i++) {
+    const y = padT + i * (H_ - padT - padB) / 3, v = mx * (1 - i / 3);
+    ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(W - padR, y); ctx.stroke();
+    ctx.fillText((opts.fmt || (x => Math.round(x)))(v), W - padR + 5, y + (i === 3 ? 8 : 3));
+  }
+  for (const c of cols) {
+    let seg = [];
+    const flush = () => {
+      if (seg.length < 2) { seg = []; return; }
+      if (c.fill !== false) {
+        ctx.beginPath();
+        ctx.moveTo(seg[0][0], H_ - padB);
+        for (const p of seg) ctx.lineTo(p[0], p[1]);
+        ctx.lineTo(seg[seg.length - 1][0], H_ - padB);
+        ctx.closePath();
+        ctx.fillStyle = c.color + "22"; ctx.fill();
+      }
+      ctx.beginPath();
+      seg.forEach((p, i) => i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1]));
+      ctx.strokeStyle = c.color; ctx.lineWidth = 1.6; ctx.stroke();
+      seg = [];
+    };
+    for (const r of rows) {
+      const v = r[c.col];
+      if (v == null || !isFinite(v)) { flush(); continue; }
+      seg.push([X(r[0]), Y(v)]);
+    }
+    flush();
+  }
+}
+
+// ---------- render live values ----------
+function tile(label, val, color) {
+  return `<div class="tile"><div class="big mono" ${color ? `style="color:${color}"` : ""}>${val}</div><div class="sub">${label}</div></div>`;
+}
+function renderLive(l) {
+  const m = l.mem;
+  $("#mem-bar").style.width = m.percent + "%";
+  $("#mem-bar").style.background = heat(m.percent);
+  $("#mem-sub").textContent = pct(m.percent);
+  $("#mem-val").textContent = fmtB(m.used, 0) + " / " + fmtB(m.total, 0);
+  $("#mem-avail").textContent = fmtB(m.available, 0);
+  $("#swap-val").textContent = m.swap_total ? fmtB(m.swap_used, 0) + " / " + fmtB(m.swap_total, 0) + " (" + m.swap_percent.toFixed(0) + "%)" : "none";
+
+  const c = l.cpu;
+  $("#cpu-total").textContent = c.total.toFixed(1);
+  $("#cpu-total").style.color = heat(c.total);
+  $("#cpu-load").textContent = c.load.map(x => x == null ? "–" : x.toFixed(1)).join(" / ");
+  $("#cpu-sub").textContent = c.cores + " cores" + (c.freq_mhz ? " @ " + c.freq_mhz + " MHz" : "");
+  $("#cpu-ctx").textContent = c.ctx_rate ? Math.round(c.ctx_rate).toLocaleString() : "–";
+  $("#corebars").innerHTML = c.percpu.map((p, i) =>
+    `<div title="core ${i}: ${p.toFixed(1)}%"><span style="width:${Math.min(p,100)}%;background:${heat(p)}"></span><em>${i}</em></div>`).join("");
+
+  if (l.gpu) {
+    $("#gpu-none").style.display = "none"; $("#gpu-body").style.display = "";
+    const g = l.gpu;
+    $("#gpu-util").textContent = g.util == null ? "–" : g.util.toFixed(0);
+    $("#gpu-util").style.color = heat(g.util || 0);
+    $("#gpu-temp").textContent = g.temp_c == null ? "–" : g.temp_c + "°C";
+    $("#gpu-power").textContent = g.power_w == null ? "–" : g.power_w.toFixed(0) + " W";
+    $("#gpu-mem").textContent = (g.mem_used_mib == null) ? "N/A (unified memory)" :
+      fmtB(g.mem_used_mib * 2 ** 20, 0) + " / " + fmtB(g.mem_total_mib * 2 ** 20, 0);
+  } else { $("#gpu-body").style.display = "none"; $("#gpu-none").style.display = ""; }
+
+  $("#disk-io").textContent = l.disk_io.read == null ? "" :
+    "R " + fmtR(l.disk_io.read) + " · W " + fmtR(l.disk_io.write);
+  $("#disk-list").innerHTML = l.disks.map(d =>
+    `<div class="diskrow" title="${esc(d.device)} (${d.fstype})">
+       <span class="mono">${esc(d.mount)}</span>
+       <div class="bar"><span style="width:${d.percent}%;background:${d.percent > 90 ? "var(--red)" : heat(d.percent)}"></span></div>
+       <b class="mono">${fmtB(d.used, 0)}/${fmtB(d.total, 0)} · ${d.percent.toFixed(0)}%</b>
+     </div>`).join("");
+
+  const ifaces = Object.entries(l.net.ifaces || {})
+    .filter(([, v]) => (v.rx > NET_MIN() || v.tx > NET_MIN()) && v.rx >= 0)
+    .sort((a, b) => b[1].rx + b[1].tx - a[1].rx - a[1].tx).slice(0, 6);
+  $("#iface-list").innerHTML = ifaces.map(([ifn, v]) =>
+    `<div class="ifrow mono"><span>${esc(ifn)}</span><span style="color:var(--teal)">↓ ${fmtR(v.rx)}</span><span style="color:var(--purple)">↑ ${fmtR(v.tx)}</span></div>`).join("") ||
+    '<div class="sub">idle</div>';
+  $("#conn-sub").textContent = l.conn ? l.conn.established + " established · " + l.conn.listening + " listening" : "";
+
+  const th = l.thermal || [];
+  $("#thermal-list").innerHTML = th.length ? th.map(z =>
+    `<div class="kv"><span>${esc(z.name)}</span><b style="color:${z.temp_c > 85 ? "var(--red)" : z.temp_c > 70 ? "var(--amber)" : "inherit"}">${z.temp_c.toFixed(1)}°C</b></div>`).join("") :
+    '<div class="sub">no thermal zones readable</div>';
+  $("#psi-list").innerHTML = Object.entries(l.psi || {}).map(([k, v]) => {
+    const s = v.some == null ? 0 : v.some;
+    return `<span class="pill" style="background:${s > 25 ? "var(--red)" : s > 5 ? "var(--amber)" : "#1d2638"};color:${s > 5 ? "#10151f" : "var(--fg)"}">${k} ${s.toFixed(1)}%</span>`;
+  }).join("");
+
+  PROCS = l.procs || []; sortProcs(curSort);
+
+  $("#svc-failed").innerHTML = l.services && l.services.failed.length ?
+    '<div class="srv-fail">⚠ failed: ' + l.services.failed.map(esc).join(", ") + "</div>" :
+    '<div class="sub">no failed services ✓</div>';
+  if (l.services) {
+    $("#svc-run summary").textContent = "running services (" + l.services.running.length + ")";
+    $("#svc-run-list").innerHTML = l.services.running.map(esc).join(" · ");
+  }
+}
+const NET_MIN = () => 0.02;
+let curSort = "cpu";
+function sortProcs(key) {
+  curSort = key;
+  $("#sort-cpu").classList.toggle("on", key === "cpu");
+  $("#sort-mem").classList.toggle("on", key === "mem");
+  const ps = [...PROCS].sort((a, b) => b[key] - a[key]).slice(0, 15);
+  $("#proc-note").textContent = "top " + PROCS.length + " captured";
+  $("#proc-body").innerHTML = ps.map(p =>
+    `<tr><td class="mono">${p.pid}</td><td>${esc(p.user)}</td><td title="${esc(p.cmd)}">${esc(p.cmd)}</td>
+     <td class="num" style="color:${p.cpu > 90 ? "var(--red)" : p.cpu > 40 ? "var(--amber)" : "inherit"}">${p.cpu.toFixed(1)}</td>
+     <td class="num">${p.mem.toFixed(1)}</td><td class="num">${fmtB(p.rss, 0)}</td><td class="num">${fmtAge(p.age)}</td></tr>`).join("");
+}
+
+// ---------- render history charts ----------
+function renderCharts(l) {
+  chart("g-cpu", [{ col: 1, color: "#35d0ba" }, { col: 2, color: "#fbbf24", fill: false }],
+        { max: 100, fmt: x => x.toFixed(0) + "%" });
+  chart("g-mem", [{ col: 3, color: "#4d9fff" }, { col: 4, color: "#a78bfa" }],
+        { fmt: x => fmtB(x, 0) });
+  chart("g-disk", [{ col: 5, color: "#4d9fff" }, { col: 6, color: "#fbbf24" }],
+        { fmt: x => fmtB(x, 0) });
+  chart("g-net", [{ col: 7, color: "#35d0ba" }, { col: 8, color: "#a78bfa" }],
+        { fmt: x => fmtB(x, 0) });
+  chart("g-gpu", [{ col: 9, color: "#f87171" }], { max: 100, fmt: x => x.toFixed(0) + "%" });
+}
+
+// ---------- polling / auth ----------
+function showError(msg, needToken) {
+  const eb = $("#errbar");
+  eb.style.display = "block";
+  eb.innerHTML = esc(msg) + (needToken ? ' — <a href="#" onclick="askToken();return false" style="color:#402">enter token</a>' : "");
+}
+function askToken() {
+  const t = prompt("sysdash access token\n(find it in sysdash/token.txt on the monitored machine):");
+  if (t) { TOKEN = t.trim(); localStorage.setItem("sysdash_token", TOKEN); poll(); }
+}
+async function poll() {
+  let r;
+  try {
+    r = await fetch("/api/snapshot", { headers: TOKEN ? { "X-Auth": TOKEN } : {} });
+  } catch (e) { setStatus(false, "connection lost"); return; }
+  if (r.status === 401) { setStatus(false, "unauthorized"); showError("Access token required", true); return; }
+  if (!r.ok) { setStatus(false, "HTTP " + r.status); return; }
+  const d = await r.json();
+  $("#errbar").style.display = "none";
+  // server-side ring buffer — charts survive page refreshes
+  H.length = 0;
+  for (const r of d.history.rows) H.push(r);
+  renderLive(d.live);
+  renderCharts(d.live);
+  $("#meta").textContent = d.meta.hostname + " · up " + fmtAge(d.live.uptime) +
+    (d.live.users.length ? " · " + d.live.users.join(",") : "") + " · " + new Date(d.live.t * 1000).toLocaleTimeString();
+  const worstDisk = Math.max(0, ...d.live.disks.map(x => x.percent));
+  const failed = d.live.services && d.live.services.failed.length;
+  setStatus(!(failed || worstDisk >= 95),
+    failed ? failed + " failed service(s)" : "live");
+}
+function setStatus(ok, txt) {
+  $("#status .dot").className = "dot" + (ok ? "" : " bad");
+  $("#status-txt").textContent = txt;
+}
+poll();
+setInterval(poll, INTERVAL * 1000);
+</script>
+</body>
+</html>
